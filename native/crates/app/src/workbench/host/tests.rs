@@ -642,7 +642,7 @@ fn unsaved_editors_of_a_gone_workspace_and_folder_reopen_in_empty_windows(cx: &m
     let on_local = quit_on(&local, "in a folder that is still there");
     let on_empty = WindowState { backup_path: Some(dir.join("Backups/1700000000000")), ..Default::default() };
     crate::backups::write(on_empty.backup_path.as_ref().unwrap(), &Uri::file(&edited.to_string_lossy()), "", None, b"in an empty window").unwrap();
-    crate::backups::register(&dir, "emptyWindows", json!({ "backupFolder": "1700000000000" }));
+    crate::backups::register(&dir, "emptyWindows", json!({ "backupFolder": "1700000000000" })).unwrap();
     crate::windows_state::save(&dir, Some(&on_file), &[on_folder, on_empty, on_local.clone(), on_file.clone()], None);
     std::fs::remove_file(file).unwrap();
     std::fs::remove_dir_all(dir.join("q")).unwrap();

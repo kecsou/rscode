@@ -155,15 +155,16 @@ pub fn workspaces_file(user_data: &Path) -> PathBuf {
 
 /// backupMainService.ts `registerEmptyWindowBackup`, `registerFolderBackup` and `registerWorkspaceBackup`: adds the
 /// entry under `key` unless it is there.
-pub fn register(user_data: &Path, key: &str, entry: Value) {
+pub fn register(user_data: &Path, key: &str, entry: Value) -> std::io::Result<()> {
     let file = workspaces_file(user_data);
     let mut workspaces = read_workspaces(&file);
     let list = workspaces[key].as_array_mut().expect("read_workspaces gives arrays");
     if !list.contains(&entry) {
         list.push(entry);
-        let _ = std::fs::create_dir_all(file.parent().expect("in Backups"));
-        let _ = std::fs::write(&file, workspaces.to_string());
+        std::fs::create_dir_all(file.parent().expect("in Backups"))?;
+        std::fs::write(&file, workspaces.to_string())?;
     }
+    Ok(())
 }
 
 /// backupMainService.ts `getEmptyWindowBackups`: the backup folders of empty windows that still hold backups.
@@ -174,13 +175,13 @@ pub fn empty_window_backups(user_data: &Path) -> Vec<String> {
 }
 
 /// backupMainService.ts `convertToEmptyWindowBackup`: the backups in `home` move to a new empty window's folder
-/// (`prepareNewEmptyWindowBackup`). Registered first, as a folder without backups does no harm and one that is not
-/// registered is never opened.
+/// (`prepareNewEmptyWindowBackup`). Registered first: a folder without backups does no harm, but one that could not be
+/// registered would never open, so then the backups stay in `home`.
 pub fn convert_to_empty_window(user_data: &Path, home: &Path) -> std::io::Result<()> {
     let backups = user_data.join("Backups");
     let millis = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis());
     let folder = (millis..).map(|id| id.to_string()).find(|folder| !backups.join(folder).exists()).expect("a free name");
-    register(user_data, "emptyWindows", json!({ "backupFolder": folder }));
+    register(user_data, "emptyWindows", json!({ "backupFolder": folder }))?;
     std::fs::rename(home, backups.join(folder))
 }
 

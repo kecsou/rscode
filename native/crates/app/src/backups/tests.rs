@@ -103,12 +103,24 @@ fn broken_meta_and_invalid_backups() {
 #[test]
 fn empty_window_backups_are_the_registered_folders_with_backups() {
     let user_data = home("workspaces");
-    register(&user_data, "emptyWindows", json!({ "backupFolder": "1" }));
-    register(&user_data, "emptyWindows", json!({ "backupFolder": "2" }));
-    register(&user_data, "emptyWindows", json!({ "backupFolder": "2" }));
+    register(&user_data, "emptyWindows", json!({ "backupFolder": "1" })).unwrap();
+    register(&user_data, "emptyWindows", json!({ "backupFolder": "2" })).unwrap();
+    register(&user_data, "emptyWindows", json!({ "backupFolder": "2" })).unwrap();
     write(&user_data.join("Backups/2"), &untitled("Untitled-1"), "", None, b"x").unwrap();
     assert_eq!(empty_window_backups(&user_data), vec!["2".to_owned()]);
     let workspaces: Value = serde_json::from_slice(&std::fs::read(workspaces_file(&user_data)).unwrap()).unwrap();
     assert_eq!(workspaces["emptyWindows"], json!([{ "backupFolder": "1" }, { "backupFolder": "2" }]));
+    std::fs::remove_dir_all(&user_data).unwrap();
+}
+
+#[test]
+fn backups_that_cannot_be_registered_stay_where_they_are() {
+    let user_data = home("unregistered");
+    let backups = user_data.join("Backups/of-a-gone-folder");
+    write(&backups, &untitled("Untitled-1"), "", None, b"x").unwrap();
+    // Nothing can be written at a folder's path.
+    std::fs::create_dir(workspaces_file(&user_data)).unwrap();
+    assert!(convert_to_empty_window(&user_data, &backups).is_err());
+    assert_eq!(list(&backups).len(), 1);
     std::fs::remove_dir_all(&user_data).unwrap();
 }
