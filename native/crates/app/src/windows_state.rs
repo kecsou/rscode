@@ -40,6 +40,11 @@ impl WindowState {
         }
     }
 
+    /// The window's backup folder, by its name in `user_data`.
+    pub fn backup_home(&self, user_data: &Path) -> Option<PathBuf> {
+        self.backup_path.as_deref().and_then(Path::file_name).map(|folder| user_data.join("Backups").join(folder))
+    }
+
     /// Whether the workspace file, else the folder, is there; none for an empty window. Only a `file` folder is checked
     /// on disk, on its normalized path as `resolveOpenable`. As `Promises.exists`, a root that cannot be read is not there.
     pub fn root_exists(&self) -> Option<bool> {
@@ -132,15 +137,29 @@ fn cascade(mut bounds: Bounds<Pixels>, open: &[Bounds<Pixels>]) -> Bounds<Pixels
 
 /// `restoreWindowsState`: the last active window and the opened windows.
 pub fn load(user_data: &Path) -> (Option<WindowState>, Vec<WindowState>) {
-    let storage = FileStorage::open(&storage_file(user_data));
+    stored(&FileStorage::open(&storage_file(user_data)))
+}
+
+fn stored(storage: &FileStorage) -> (Option<WindowState>, Vec<WindowState>) {
     let Some(state) = storage.get_item(WINDOWS_STATE_KEY) else { return (None, Vec::new()) };
     let opened = state["openedWindows"].as_array().into_iter().flatten().map(parse).collect();
     (state.get("lastActiveWindow").filter(|window| window.is_object()).map(parse), opened)
 }
 
-/// `getWindowsStateStoreData` written as the app quits, with `nextExactRestore` (`onWillShutdown`).
+/// `getWindowsStateStoreData` written as the app quits, with `nextExactRestore` (`onWillShutdown`). Difference: a window of
+/// the state before stays while its workspace file or folder is gone and its backups are not. Nothing else names backups
+/// that a start could not read or move (`empty_windows_with_backups`), and no window reopens for it (`to_restore`).
 pub fn save(user_data: &Path, last_active: Option<&WindowState>, opened: &[WindowState], exact: Option<ExactRestore>) {
     let mut storage = FileStorage::open(&storage_file(user_data));
+    let mut opened = opened.to_vec();
+    let (last, before) = stored(&storage);
+    for window in before.into_iter().chain(last) {
+        let Some(home) = window.backup_home(user_data) else { continue };
+        let named = opened.iter().chain(last_active).any(|other| other.backup_path == window.backup_path);
+        if !named && crate::backups::may_hold_any(&home) && window.root_exists() == Some(false) {
+            opened.push(window);
+        }
+    }
     let mut state = json!({ "openedWindows": opened.iter().map(serialize).collect::<Vec<_>>() });
     if let Some(last_active) = last_active {
         state["lastActiveWindow"] = serialize(last_active);

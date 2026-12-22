@@ -143,6 +143,13 @@ pub fn list(home: &Path) -> Vec<PathBuf> {
     backups
 }
 
+/// Whether `home` holds backups, or may: a folder that cannot be read is not an empty one.
+pub fn may_hold_any(home: &Path) -> bool {
+    let unread = |folder: &Path| std::fs::read_dir(folder).is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound);
+    let mut schemes = std::fs::read_dir(home).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| path.is_dir());
+    !list(home).is_empty() || unread(home) || schemes.any(|scheme| unread(&scheme))
+}
+
 /// `discardBackup`.
 pub fn discard(home: &Path, resource: &Uri, type_id: &str) {
     let _ = std::fs::remove_file(backup_path(home, resource, type_id));
@@ -166,9 +173,10 @@ pub fn register(user_data: &Path, key: &str, entry: Value) -> std::io::Result<()
     if !list.contains(&entry) {
         list.push(entry);
         std::fs::create_dir_all(file.parent().expect("in Backups"))?;
-        let temporary = file.with_extension(&TEMP_SUFFIX[1..]);
-        std::fs::write(&temporary, workspaces.to_string())?;
-        std::fs::rename(temporary, &file)?;
+        let temporary = file.with_extension(format!("{}{TEMP_SUFFIX}", std::process::id()));
+        std::fs::write(&temporary, workspaces.to_string()).and_then(|()| std::fs::rename(&temporary, &file)).inspect_err(|_| {
+            let _ = std::fs::remove_file(&temporary);
+        })?;
     }
     Ok(())
 }
