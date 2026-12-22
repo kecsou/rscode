@@ -674,10 +674,7 @@ fn copy_storage(from: &storage::Storage, folder: &Path) -> std::io::Result<stora
 /// the new one already had become an empty window's (`convertToEmptyWindowBackup`), so none is lost.
 fn move_backups(user_data: &Path, from: &Path, to: &Path) -> std::io::Result<()> {
     if to.exists() {
-        let millis = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis());
-        let folder = millis.to_string();
-        std::fs::rename(to, user_data.join("Backups").join(&folder))?;
-        crate::backups::register(user_data, "emptyWindows", json!({ "backupFolder": folder }));
+        crate::backups::convert_to_empty_window(user_data, to)?;
     }
     std::fs::create_dir_all(to.parent().expect("in Backups"))?;
     std::fs::rename(from, to)

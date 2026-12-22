@@ -173,6 +173,17 @@ pub fn empty_window_backups(user_data: &Path) -> Vec<String> {
     folders.filter(|folder| !list(&user_data.join("Backups").join(folder)).is_empty()).map(str::to_owned).collect()
 }
 
+/// backupMainService.ts `convertToEmptyWindowBackup`: the backups in `home` move to a new empty window's folder
+/// (`prepareNewEmptyWindowBackup`). Registered first, as a folder without backups does no harm and one that is not
+/// registered is never opened.
+pub fn convert_to_empty_window(user_data: &Path, home: &Path) -> std::io::Result<()> {
+    let backups = user_data.join("Backups");
+    let millis = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis());
+    let folder = (millis..).map(|id| id.to_string()).find(|folder| !backups.join(folder).exists()).expect("a free name");
+    register(user_data, "emptyWindows", json!({ "backupFolder": folder }));
+    std::fs::rename(home, backups.join(folder))
+}
+
 fn read_workspaces(file: &Path) -> Value {
     let mut workspaces: Value = std::fs::read(file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}));
     for key in ["rootURIWorkspaces", "folders", "emptyWindows"] {

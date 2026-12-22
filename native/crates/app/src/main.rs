@@ -318,7 +318,7 @@ fn main() -> anyhow::Result<()> {
     // Read once: a change of argv.json needs a restart, as upstream.
     let window_args = [args.as_slice(), &exthost::proposed_api::argv_json_arguments(&output::log_levels::argv_file(&home))].concat();
     let app = AppState { args: window_args, runtime, user_data, app_root, builtins, user_extensions_folder: extensions_folder, shared_storage };
-    let startup = WindowRequest { workspace, files, development, host_debug: ExtensionHostDebug::from_args(&args), open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, profile: cli_profile, ..WindowRequest::default() };
+    let mut startup = WindowRequest { workspace, files, development, host_debug: ExtensionHostDebug::from_args(&args), open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, profile: cli_profile, ..WindowRequest::default() };
     #[cfg(target_os = "macos")]
     touch_bar::ignore_stale_finder_observations();
     let application = application();
@@ -356,6 +356,9 @@ fn main() -> anyhow::Result<()> {
             ui.minimized &= exact_restore.is_some();
         }
         let opens_startup = !opens_documents && (!no_cli_paths || restored.is_empty());
+        if opens_startup {
+            take_empty_window(&mut startup, &mut restored);
+        }
         cx.spawn(async move |cx| {
             let mut opened_urls = futures::StreamExt::chain(futures::stream::iter(launch_urls), urls);
             while let Some(opened) = futures::StreamExt::next(&mut opened_urls).await {
@@ -1152,22 +1155,73 @@ fn startup_settings_match_the_default_profile() {
 }
 
 /// windowsMainService.ts `getPathsToOpen` at startup: the last session's windows open for a start without paths, and
-/// next to the command line's paths or the documents Finder hands the app with `window.restoreWindows` `preserve`.
+/// next to the command line's paths or the documents Finder hands the app with `window.restoreWindows` `preserve`. The
+/// empty windows with unsaved editors open at every startup (`open`, `emptyWindowsWithBackupsToRestore`), before the
+/// others so that the last active window stays the last.
 fn last_session_windows(user_data: &Path, cli_paths: bool, opens_documents: bool) -> Vec<windows_state::WindowState> {
     let user_settings = startup_settings(user_data);
     let setting = user_settings.get_value(Some("window.restoreWindows"));
     let setting = setting.as_ref().and_then(|value| value.as_str()).unwrap_or("all");
-    if (cli_paths || opens_documents) && setting != "preserve" {
-        return Vec::new();
-    }
     let restore_fullscreen = user_settings.get_value(Some("window.restoreFullscreen")) == Some(json!(true));
     let (last_active, opened) = windows_state::load(user_data);
-    let mut windows = windows_state::to_restore(setting, last_active, opened);
+    let backup_folder = |window: &windows_state::WindowState| window.backup_path.as_deref().and_then(Path::file_name).map(ToOwned::to_owned);
+    let mut empty = empty_windows_with_backups(user_data, opened.iter().chain(&last_active));
+    let mut windows = match (cli_paths || opens_documents) && setting != "preserve" {
+        true => Vec::new(),
+        false => windows_state::to_restore(setting, last_active, opened),
+    };
+    empty.retain(|empty| !windows.iter().any(|window| backup_folder(window) == backup_folder(empty)));
+    windows.splice(0..0, empty);
     // windowsStateHandler.ts `getNewWindowState`: fullscreen comes back only with `window.restoreFullscreen`.
     for ui in windows.iter_mut().filter_map(|window| window.ui.as_mut()).filter(|ui| ui.mode == windows_state::FULLSCREEN && !restore_fullscreen) {
         ui.mode = windows_state::NORMAL;
     }
     windows
+}
+
+/// backupMainService.ts `initialize` and `getEmptyWindowBackups`: the empty windows with backups, once the backups of each
+/// `last_session` window whose workspace file or folder is gone became one's. Upstream checks every workspace and folder
+/// of `Backups/workspaces.json`: a folder's id holds its birth time, so here only the window's stored backup path still
+/// names the backups of a folder that is gone.
+fn empty_windows_with_backups<'a>(user_data: &Path, last_session: impl Iterator<Item = &'a windows_state::WindowState>) -> Vec<windows_state::WindowState> {
+    let home = user_data.join("Backups");
+    for window in last_session {
+        let Some(folder) = window.backup_path.as_deref().and_then(Path::file_name).map(|folder| home.join(folder)) else { continue };
+        // The backups first, as `validateFolders`: a window without any costs no look at its folder, which may be on a slow disk.
+        if !backups::list(&folder).is_empty()
+            && window.root_exists() == Some(false)
+            && let Err(error) = backups::convert_to_empty_window(user_data, &folder)
+        {
+            eprintln!("[Backup] Could not rename backup folder {}: {error}", folder.display());
+        }
+    }
+    let folders = backups::empty_window_backups(user_data).into_iter();
+    folders.map(|folder| windows_state::WindowState { backup_path: Some(home.join(folder)), ..Default::default() }).collect()
+}
+
+/// windowsMainService.ts `doOpen`: files without a folder open in the first empty window that comes back, not in one more.
+fn take_empty_window(startup: &mut WindowRequest, restored: &mut Vec<windows_state::WindowState>) {
+    if startup.workspace.is_none()
+        && let Some(index) = restored.iter().position(|window| window.root_exists().is_none())
+    {
+        let window = restored.remove(index);
+        (startup.backup_folder, startup.ui) = (window.backup_path, window.ui);
+    }
+}
+
+#[test]
+fn files_of_the_command_line_open_in_the_first_empty_window_that_comes_back() {
+    let empty = |id: &str| windows_state::WindowState { backup_path: Some(PathBuf::from("Backups").join(id)), ..Default::default() };
+    let folder = windows_state::WindowState { folder: Some(uri::Uri::parse("memfs:/folder").unwrap()), ..empty("folder") };
+    let restored = vec![folder.clone(), empty("1"), empty("2")];
+
+    let (mut files, mut windows) = (WindowRequest::default(), restored.clone());
+    take_empty_window(&mut files, &mut windows);
+    assert_eq!((files.backup_folder, windows), (empty("1").backup_path, vec![folder, empty("2")]));
+
+    let (mut folder, mut windows) = (WindowRequest { workspace: Some(Workspace::folder("folder".into())), ..Default::default() }, restored.clone());
+    take_empty_window(&mut folder, &mut windows);
+    assert_eq!((folder.backup_folder, windows), (None, restored));
 }
 
 /// windowsMainService.ts `doOpen` of a window of the last session: its workspace file, else its folder by URI

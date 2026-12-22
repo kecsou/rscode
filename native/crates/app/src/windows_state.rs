@@ -39,6 +39,17 @@ impl WindowState {
             ui,
         }
     }
+
+    /// Whether the workspace file, else the folder, is there; none for an empty window. Only a `file` folder is checked
+    /// on disk.
+    pub fn root_exists(&self) -> Option<bool> {
+        match (&self.workspace, &self.folder) {
+            // Without the trailing separator a path stored before `sanitize_file_path` may have.
+            (Some(file), _) => Some(file.components().collect::<PathBuf>().is_file()),
+            (None, Some(folder)) => Some(folder.scheme != "file" || Path::new(&folder.fs_path()).is_dir()),
+            (None, None) => None,
+        }
+    }
 }
 
 /// `IWindowUIState`: the mode, and the bounds in points from the top left of the display.
@@ -184,10 +195,8 @@ pub fn to_restore(setting: &str, last_active: Option<WindowState>, opened: Vec<W
             true => Uri::file(&sanitized(Path::new(&folder.fs_path())).to_string_lossy()),
             false => folder,
         });
-        // Only a `file` folder is checked on disk.
-        let has_workspace = window.workspace.as_ref().is_some_and(|file| file.is_file()) || window.folder.as_ref().is_some_and(|folder| folder.scheme != "file" || Path::new(&folder.fs_path()).is_dir());
-        let empty_with_backups = window.backup_path.is_some() && setting != "folders";
-        if !has_workspace && !empty_with_backups {
+        // Every window has a backup path; it reopens only an empty one.
+        if !window.root_exists().unwrap_or(window.backup_path.is_some() && setting != "folders") {
             continue;
         }
         let same = |other: &WindowState| (other.workspace.is_some() && other.workspace == window.workspace) || other.folder.as_ref().zip(window.folder.as_ref()).is_some_and(|(other, folder)| other.is_equal_biased_ignore_path_case(folder)) || (other.backup_path.is_some() && other.backup_path == window.backup_path);
@@ -413,6 +422,13 @@ mod tests {
         assert_eq!(to_restore("one", Some(empty.clone()), opened.clone()), vec![empty]);
         assert_eq!(to_restore("folders", None, opened.clone()), vec![folder]);
         assert!(to_restore("none", None, opened).is_empty());
+        // `doGetPathsFromLastSession` takes the backup path of a window that had neither (rscode#1476).
+        for (workspace, folder) in [(Some(dir.join("gone.code-workspace")), None), (None, Some(file_uri(&dir.join("gone"))))] {
+            let gone = WindowState { workspace, folder, backup_path: Some(dir.join("Backups/2")), ui: None };
+            for setting in ["all", "one", "preserve", "folders"] {
+                assert!(to_restore(setting, Some(gone.clone()), vec![gone.clone()]).is_empty(), "{setting}: {gone:?}");
+            }
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
