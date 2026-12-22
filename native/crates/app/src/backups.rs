@@ -146,7 +146,7 @@ pub fn list(home: &Path) -> Vec<PathBuf> {
 /// Whether `home` holds backups, or may: a folder that cannot be read is not an empty one.
 pub fn may_hold_any(home: &Path) -> bool {
     let unread = |folder: &Path| std::fs::read_dir(folder).is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound);
-    let mut schemes = std::fs::read_dir(home).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| path.is_dir());
+    let mut schemes = std::fs::read_dir(home).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| path.metadata().map_or(true, |metadata| metadata.is_dir()));
     !list(home).is_empty() || unread(home) || schemes.any(|scheme| unread(&scheme))
 }
 
@@ -162,7 +162,7 @@ pub fn workspaces_file(user_data: &Path) -> PathBuf {
 
 /// backupMainService.ts `registerEmptyWindowBackup`, `registerFolderBackup` and `registerWorkspaceBackup`: adds the
 /// entry under `key` unless it is there. The file is the only way back to the backups of empty windows, so it is replaced
-/// whole, and never while its entries cannot be read.
+/// whole, and never while it cannot be read. As upstream's, one that is not JSON starts over: its entries are gone.
 pub fn register(user_data: &Path, key: &str, entry: Value) -> std::io::Result<()> {
     let file = workspaces_file(user_data);
     if file.exists() {

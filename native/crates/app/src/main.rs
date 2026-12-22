@@ -372,7 +372,7 @@ fn main() -> anyhow::Result<()> {
         #[cfg(target_os = "macos")]
         workbench::watch_macos_quit(cx);
         for window in restored {
-            open_window_or_log(restored_request(window), cx);
+            open_window_or_log(restored_request(window, &startup.profile), cx);
         }
         if opens_startup && let Err(error) = open_window(startup, cx) {
             eprintln!("{error:#}");
@@ -1182,17 +1182,23 @@ fn last_session_windows(user_data: &Path, cli_paths: bool, opens_documents: bool
 /// backupMainService.ts `initialize` and `getEmptyWindowBackups`: the empty windows with backups, once the backups of each
 /// `last_session` window whose workspace file or folder is gone became one's. Upstream checks every workspace and folder
 /// of `Backups/workspaces.json`: a folder's id holds its birth time, so here only the window's stored backup path still
-/// names the backups of a folder that is gone. The backups that cannot be read or moved wait for a later start
-/// (`windows_state::save`).
+/// names the backups of a folder that is gone. The backups that cannot be read, moved or registered
+/// wait for a later start (`windows_state::save`).
 fn empty_windows_with_backups<'a>(user_data: &Path, last_session: impl Iterator<Item = &'a windows_state::WindowState>) -> Vec<windows_state::WindowState> {
     for window in last_session {
         let Some(folder) = window.backup_home(user_data) else { continue };
         // The backups first, as `validateFolders`: a window without any costs no look at its folder, which may be on a slow disk.
-        if !backups::list(&folder).is_empty()
-            && window.root_exists() == Some(false)
-            && let Err(error) = backups::convert_to_empty_window(user_data, &folder)
-        {
-            eprintln!("[Backup] Could not rename backup folder {}: {error}", folder.display());
+        if backups::list(&folder).is_empty() {
+            continue;
+        }
+        let registered = match window.root_exists() {
+            Some(true) => Ok(()),
+            Some(false) => backups::convert_to_empty_window(user_data, &folder),
+            // Once more, in case it failed when the window opened.
+            None => backups::register(user_data, "emptyWindows", json!({ "backupFolder": folder.file_name().map(|name| name.to_string_lossy()) })),
+        };
+        if let Err(error) = registered {
+            eprintln!("[Backup] Could not register backup folder {}: {error}", folder.display());
         }
     }
     let folders = backups::empty_window_backups(user_data).into_iter();
@@ -1224,47 +1230,59 @@ fn files_of_the_command_line_open_in_the_first_empty_window_that_comes_back() {
     assert_eq!((folder.backup_folder, windows), (None, restored));
 }
 
-/// Difference from `convertToEmptyWindowBackup`, which forgets backups it could not move: a quit keeps naming them.
+/// Difference from `convertToEmptyWindowBackup`, which forgets backups it could not move: a quit keeps naming them, and
+/// those of an empty window that could not be registered.
 #[test]
-fn backups_a_start_cannot_read_or_move_come_back_at_a_later_one() {
+fn backups_a_start_cannot_read_or_register_come_back_at_a_later_one() {
     let user_data = std::env::temp_dir().join(format!("rscode-unmoved-backups-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&user_data);
-    std::fs::create_dir_all(user_data.join("User/globalStorage")).unwrap();
-    std::fs::write(user_data.join("User/settings.json"), r#"{ "window.restoreWindows": "none" }"#).unwrap();
-    let (home, aside, index) = (user_data.join("Backups/of-a-gone-workspace"), user_data.join("aside"), backups::workspaces_file(&user_data));
-    backups::write(&home, &uri::Uri::parse("untitled:Untitled-1").unwrap(), "", None, b"x").unwrap();
-    let gone = windows_state::WindowState { workspace: Some(user_data.join("gone.code-workspace")), backup_path: Some(home.clone()), ..Default::default() };
-    windows_state::save(&user_data, Some(&gone), std::slice::from_ref(&gone), None);
-    let other = windows_state::WindowState { backup_path: Some(user_data.join("Backups/1")), ..Default::default() };
-    let start_and_quit = || {
-        let windows = last_session_windows(&user_data, false, false);
-        windows_state::save(&user_data, Some(&other), &[], None);
-        windows
-    };
+    for workspace in [Some(user_data.join("gone.code-workspace")), None] {
+        let _ = std::fs::remove_dir_all(&user_data);
+        std::fs::create_dir_all(user_data.join("User/globalStorage")).unwrap();
+        std::fs::write(user_data.join("User/settings.json"), r#"{ "window.restoreWindows": "none" }"#).unwrap();
+        let (home, aside, index) = (user_data.join("Backups/of-the-window"), user_data.join("aside"), backups::workspaces_file(&user_data));
+        backups::write(&home, &uri::Uri::parse("untitled:Untitled-1").unwrap(), "", None, b"x").unwrap();
+        let empty = workspace.is_none();
+        let window = windows_state::WindowState { workspace, backup_path: Some(home.clone()), ..Default::default() };
+        windows_state::save(&user_data, Some(&window), std::slice::from_ref(&window), None);
+        let other = windows_state::WindowState { backup_path: Some(user_data.join("Backups/1")), ..Default::default() };
+        let start_and_quit = || {
+            let windows = last_session_windows(&user_data, false, false);
+            windows_state::save(&user_data, Some(&other), &[], None);
+            windows
+        };
 
-    // A file cannot be read as a folder, by any user.
-    std::fs::rename(&home, &aside).unwrap();
-    std::fs::write(&home, "").unwrap();
-    assert_eq!(start_and_quit(), []);
-    std::fs::remove_file(&home).unwrap();
-    std::fs::rename(&aside, &home).unwrap();
-    // Nor can the index be written at a folder's path.
-    std::fs::create_dir(&index).unwrap();
-    assert_eq!(start_and_quit(), []);
-    std::fs::remove_dir(&index).unwrap();
+        // A file cannot be read as a folder, by any user.
+        std::fs::rename(&home, &aside).unwrap();
+        std::fs::write(&home, "").unwrap();
+        assert_eq!(start_and_quit(), []);
+        std::fs::remove_file(&home).unwrap();
+        std::fs::rename(&aside, &home).unwrap();
+        // Nor can the index be written at a folder's path.
+        std::fs::create_dir(&index).unwrap();
+        assert_eq!(start_and_quit(), []);
+        std::fs::remove_dir(&index).unwrap();
 
-    let windows = start_and_quit();
-    let [windows_state::WindowState { workspace: None, folder: None, backup_path: Some(moved), .. }] = &windows[..] else { panic!("one empty window: {windows:?}") };
-    assert_eq!((backups::list(moved).len(), home.exists()), (1, false));
-    assert_eq!(windows_state::load(&user_data), (Some(other.clone()), Vec::new()), "nothing is left to name");
+        let windows = start_and_quit();
+        let [windows_state::WindowState { workspace: None, folder: None, backup_path: Some(found), .. }] = &windows[..] else { panic!("one empty window, {empty}: {windows:?}") };
+        assert_eq!((backups::list(found).len(), home.exists()), (1, empty), "only the backups of a workspace move");
+    }
     std::fs::remove_dir_all(&user_data).unwrap();
 }
 
+/// windowsMainService.ts `openInBrowserWindow`: each window of a launch takes its arguments and environment, the windows
+/// that come back too. `forceProfile` is for the ones the command line opens.
+#[test]
+fn a_window_that_comes_back_takes_the_flags_of_the_launch() {
+    let args = ["code", "--disable-extensions", "--disable-extension", "a.b", "--disable-workspace-trust", "--profile", "x"].map(str::to_owned);
+    let profile = restored_request(windows_state::WindowState::default(), &CliProfile::from_args(&args, true)).profile;
+    assert_eq!((profile.disable_extensions, profile.disabled_extensions, profile.disable_workspace_trust, profile.launched_from_cli, profile.name), (true, vec!["a.b".to_owned()], true, true, None));
+}
+
 /// windowsMainService.ts `doOpen` of a window of the last session: its workspace file, else its folder by URI
-/// (`resolveOpenable`), with its empty window backup folder and its state.
-fn restored_request(window: windows_state::WindowState) -> WindowRequest {
+/// (`resolveOpenable`), with its empty window backup folder, its state and the flags of the launch, but not its profile.
+fn restored_request(window: windows_state::WindowState, launch: &CliProfile) -> WindowRequest {
     let workspace = window.workspace.map(Workspace::open).or_else(|| window.folder.map(Workspace::open_uri));
-    WindowRequest { workspace, backup_folder: window.backup_path, ui: window.ui, ..WindowRequest::default() }
+    WindowRequest { workspace, backup_folder: window.backup_path, ui: window.ui, profile: CliProfile { name: None, temp: false, ..launch.clone() }, ..WindowRequest::default() }
 }
 
 #[test]

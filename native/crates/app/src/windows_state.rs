@@ -147,8 +147,8 @@ fn stored(storage: &FileStorage) -> (Option<WindowState>, Vec<WindowState>) {
 }
 
 /// `getWindowsStateStoreData` written as the app quits, with `nextExactRestore` (`onWillShutdown`). Difference: a window of
-/// the state before stays while its workspace file or folder is gone and its backups are not. Nothing else names backups
-/// that a start could not read or move (`empty_windows_with_backups`), and no window reopens for it (`to_restore`).
+/// the state before stays while it has backups that no workspace file or folder leads to. Nothing else names the ones that
+/// a start could not read, move or register (`empty_windows_with_backups`).
 pub fn save(user_data: &Path, last_active: Option<&WindowState>, opened: &[WindowState], exact: Option<ExactRestore>) {
     let mut storage = FileStorage::open(&storage_file(user_data));
     let mut opened = opened.to_vec();
@@ -156,7 +156,7 @@ pub fn save(user_data: &Path, last_active: Option<&WindowState>, opened: &[Windo
     for window in before.into_iter().chain(last) {
         let Some(home) = window.backup_home(user_data) else { continue };
         let named = opened.iter().chain(last_active).any(|other| other.backup_path == window.backup_path);
-        if !named && crate::backups::may_hold_any(&home) && window.root_exists() == Some(false) {
+        if !named && crate::backups::may_hold_any(&home) && window.root_exists() != Some(true) {
             opened.push(window);
         }
     }

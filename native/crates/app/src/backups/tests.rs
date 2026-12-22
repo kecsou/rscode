@@ -137,3 +137,18 @@ fn a_registration_replaces_the_index_and_never_one_it_cannot_read() {
     assert_eq!(read_workspaces(&index)["emptyWindows"], json!([{ "backupFolder": "1" }, { "backupFolder": "2" }]));
     std::fs::remove_dir_all(&user_data).unwrap();
 }
+
+/// `Path::is_dir` is false for a folder that cannot be looked up, as in one without the search permission.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_looked_up_may_hold_backups() {
+    let user_data = home("unread");
+    let backups = user_data.join("Backups/1");
+    assert!(!may_hold_any(&backups), "not there");
+    std::fs::create_dir_all(backups.join("file")).unwrap();
+    assert!(!may_hold_any(&backups), "empty");
+    // A link to itself fails for any user, root too.
+    std::os::unix::fs::symlink("untitled", backups.join("untitled")).unwrap();
+    assert!(may_hold_any(&backups));
+    std::fs::remove_dir_all(&user_data).unwrap();
+}
