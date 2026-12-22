@@ -154,15 +154,21 @@ pub fn workspaces_file(user_data: &Path) -> PathBuf {
 }
 
 /// backupMainService.ts `registerEmptyWindowBackup`, `registerFolderBackup` and `registerWorkspaceBackup`: adds the
-/// entry under `key` unless it is there.
+/// entry under `key` unless it is there. The file is the only way back to the backups of empty windows, so it is replaced
+/// whole, and never while its entries cannot be read.
 pub fn register(user_data: &Path, key: &str, entry: Value) -> std::io::Result<()> {
     let file = workspaces_file(user_data);
+    if file.exists() {
+        std::fs::read(&file)?;
+    }
     let mut workspaces = read_workspaces(&file);
     let list = workspaces[key].as_array_mut().expect("read_workspaces gives arrays");
     if !list.contains(&entry) {
         list.push(entry);
         std::fs::create_dir_all(file.parent().expect("in Backups"))?;
-        std::fs::write(&file, workspaces.to_string())?;
+        let temporary = file.with_extension(&TEMP_SUFFIX[1..]);
+        std::fs::write(&temporary, workspaces.to_string())?;
+        std::fs::rename(temporary, &file)?;
     }
     Ok(())
 }

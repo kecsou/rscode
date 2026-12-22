@@ -41,12 +41,12 @@ impl WindowState {
     }
 
     /// Whether the workspace file, else the folder, is there; none for an empty window. Only a `file` folder is checked
-    /// on disk.
+    /// on disk, on its normalized path as `resolveOpenable`. As `Promises.exists`, a root that cannot be read is not there.
     pub fn root_exists(&self) -> Option<bool> {
+        use crate::workbench::command_line::normalize_path;
         match (&self.workspace, &self.folder) {
-            // Without the trailing separator a path stored before `sanitize_file_path` may have.
-            (Some(file), _) => Some(file.components().collect::<PathBuf>().is_file()),
-            (None, Some(folder)) => Some(folder.scheme != "file" || Path::new(&folder.fs_path()).is_dir()),
+            (Some(file), _) => Some(normalize_path(file).is_file()),
+            (None, Some(folder)) => Some(folder.scheme != "file" || normalize_path(Path::new(&folder.fs_path())).is_dir()),
             (None, None) => None,
         }
     }
@@ -440,5 +440,20 @@ mod tests {
         assert_eq!(load(&dir).0, Some(memfs.clone()));
         assert_eq!(to_restore("all", Some(memfs.clone()), Vec::new()), vec![memfs], "not checked on the disk");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `resolveOpenable` normalizes a path before it looks at the disk, so a root is there even when a folder its stored path
+    /// goes through and back out of is not.
+    #[test]
+    fn a_root_is_looked_up_on_its_normalized_path() {
+        let dir = std::env::temp_dir().join(format!("rscode-normalized-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("folder")).unwrap();
+        std::fs::write(dir.join("w.code-workspace"), "{}").unwrap();
+        let through = |name: &str| dir.join("removed").join("..").join(name);
+        let folder = |name: &str| WindowState { folder: Some(Uri::file(&through(name).to_string_lossy())), ..Default::default() };
+        let file = |name: &str| WindowState { workspace: Some(through(name)), ..Default::default() };
+        assert_eq!([folder("folder"), file("w.code-workspace"), folder("gone"), file("gone")].map(|window| window.root_exists()), [Some(true), Some(true), Some(false), Some(false)]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

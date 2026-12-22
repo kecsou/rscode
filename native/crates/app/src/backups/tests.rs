@@ -124,3 +124,16 @@ fn backups_that_cannot_be_registered_stay_where_they_are() {
     assert_eq!(list(&backups).len(), 1);
     std::fs::remove_dir_all(&user_data).unwrap();
 }
+
+#[test]
+fn a_registration_replaces_the_index_and_never_one_it_cannot_read() {
+    let user_data = home("index");
+    let (index, before) = (workspaces_file(&user_data), user_data.join("before"));
+    register(&user_data, "emptyWindows", json!({ "backupFolder": "1" })).unwrap();
+    let first = std::fs::read(&index).unwrap();
+    std::fs::hard_link(&index, &before).unwrap();
+    register(&user_data, "emptyWindows", json!({ "backupFolder": "2" })).unwrap();
+    assert_eq!(std::fs::read(&before).unwrap(), first, "written next to it, then renamed: a write cut short leaves the old index");
+    assert_eq!(read_workspaces(&index)["emptyWindows"], json!([{ "backupFolder": "1" }, { "backupFolder": "2" }]));
+    std::fs::remove_dir_all(&user_data).unwrap();
+}
