@@ -146,7 +146,12 @@ fn a_folder_that_cannot_be_looked_up_may_hold_backups() {
     let backups = user_data.join("Backups/1");
     assert!(!may_hold_any(&backups), "not there");
     std::fs::create_dir_all(backups.join("file")).unwrap();
-    assert!(!may_hold_any(&backups), "empty");
+    std::fs::write(backups.join("file/a.vsctmp"), "").unwrap();
+    std::fs::write(backups.join("not-a-scheme"), "").unwrap();
+    assert!(!may_hold_any(&backups), "no backup, only one cut short");
+    std::fs::write(backups.join("file/a"), "").unwrap();
+    assert!(may_hold_any(&backups), "a backup");
+    std::fs::remove_file(backups.join("file/a")).unwrap();
     // A link to itself fails for any user, root too.
     std::os::unix::fs::symlink("untitled", backups.join("untitled")).unwrap();
     assert!(may_hold_any(&backups));

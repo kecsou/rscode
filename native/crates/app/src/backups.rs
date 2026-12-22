@@ -143,11 +143,26 @@ pub fn list(home: &Path) -> Vec<PathBuf> {
     backups
 }
 
-/// Whether `home` holds backups, or may: a folder that cannot be read is not an empty one.
+/// Whether `home` holds backups, or may: only a folder read to its end without one, or that is not there, holds none.
 pub fn may_hold_any(home: &Path) -> bool {
-    let unread = |folder: &Path| std::fs::read_dir(folder).is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound);
-    let mut schemes = std::fs::read_dir(home).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| path.metadata().map_or(true, |metadata| metadata.is_dir()));
-    !list(home).is_empty() || unread(home) || schemes.any(|scheme| unread(&scheme))
+    let holds = |schemes: std::fs::ReadDir| -> std::io::Result<bool> {
+        for scheme in schemes {
+            let scheme = scheme?.path();
+            if !scheme.metadata()?.is_dir() {
+                continue;
+            }
+            for backup in std::fs::read_dir(scheme)? {
+                if !backup?.file_name().to_string_lossy().ends_with(TEMP_SUFFIX) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    };
+    match std::fs::read_dir(home) {
+        Ok(schemes) => holds(schemes).unwrap_or(true),
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
 /// `discardBackup`.
